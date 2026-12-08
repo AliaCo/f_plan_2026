@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Семейный план</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1e2328;--mut:#667079;--line:#dedbd4;--acc:#14636b;--pro:#2e7d4f;--con:#b3472f}
+@media (prefers-color-scheme:dark){:root{--bg:#15181a;--card:#1e2326;--ink:#e8e6e1;--mut:#9aa3aa;--line:#343b40;--acc:#62b8c0;--pro:#6cc58f;--con:#ef8d74}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:.3em 0}h2{font-size:1.2rem;margin:1.8em 0 .6em}h3{font-size:.95rem;margin:.9em 0 .3em}
+input,textarea,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 8px;box-sizing:border-box}
+textarea{width:100%;resize:none;overflow:hidden}button{cursor:pointer}:disabled{opacity:.7}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.mut{color:var(--mut);font-size:.9rem}
+#status{border:1px solid var(--line);border-left:4px solid var(--acc);background:var(--card);border-radius:8px;padding:8px 12px;font-size:.9rem}
+.key{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px 14px}
+.key li{margin:6px 0}.key a{color:var(--acc)}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0}
+.card.off{opacity:.65}
+.top{display:flex;gap:8px;flex-wrap:wrap}.top .t{flex:1 1 220px;font-weight:700}
+.row{display:flex;gap:6px;align-items:flex-start;margin:5px 0}.row textarea,.row .grow{flex:1;min-width:0}
+.x{border:0;background:none;color:var(--mut);padding:6px}
+.add{border-style:dashed;color:var(--acc);font-size:.9rem}
+.pro h3{color:var(--pro)}.con h3{color:var(--con)}
+.step input[type=checkbox]{width:22px;height:22px;margin-top:7px}.step .who{width:90px}.done textarea{text-decoration:line-through;color:var(--mut)}.money .num{width:100px;text-align:right}.sum{font-weight:700;margin:10px 0}
+[hidden]{display:none!important}#dburl{width:100%}</style>
+</head>
+<body>
+<main>
+<h1>Семейный план</h1>
+<div id="status" role="status">Загружаю…</div>
+<div id="setup" class="card" hidden>
+<p>Вставьте адрес вашей базы Firebase и нажмите кнопку. Страница создаст секретную ссылку.</p>
+<input id="dburl" placeholder="https://....firebasedatabase.app">
+<p><button id="make">Создать ссылку</button></p>
+</div>
+<div id="app">
+<div id="import" class="card" hidden><p>База пустая. Выберите файл plan-data.json (это делается один раз).</p><input type="file" id="file" accept=".json,application/json"></div>
+<h2>Что известно</h2><div id="facts" class="card"></div>
+<h2>Варианты</h2><div id="variants"></div><button class="add" id="addVariant" disabled>+ Новый вариант</button>
+<h2>Животные</h2><div id="dog"></div>
+<h2>Вопросы без ответа</h2><div id="questions"></div><button class="add" id="addQ" disabled>+ Вопрос</button>
+<h2>Что сделать и кто</h2><div id="steps" class="card"></div>
+<h2>Бюджет</h2><p class="mut">Пересчёт по курсу около 22,5 ₽ за дирхам.</p><div id="money" class="money"></div>
+<p><button id="copy">Скопировать всё текстом</button> <button id="backup">Скачать копию</button></p>
+<textarea id="copyBox" hidden readonly></textarea>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const D = {};
+let saved = {}, base = '', ready = false, pending = false;
+const all = () => { const o = {}; for (const k of new Set([...Object.keys(D), ...Object.keys(saved)])) o[k] = Object.assign({id: k}, D[k], saved[k]); return Object.values(o).filter(x => !x.deleted).sort((a, b) => a.order - b.order); };
+const say = t => $('status').textContent = t;
+
+function save(id, patch) {
+  const next = Object.assign({}, saved[id], patch); delete next.id;
+  saved[id] = next; writing++;
+  fetch(base + '/items/' + encodeURIComponent(id) + '.json', {method: 'PUT', body: JSON.stringify(next)})
+    .then(r => { if (!r.ok) throw 0; say('Сохранено.'); })
+    .catch(() => say('Не сохранилось. Проверьте интернет и внесите правку ещё раз.'))
+    .finally(() => writing--);
+}
+const create = o => { const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); save(id, Object.assign({order: Date.now()}, o)); render(); };
+
+function el(tag, props, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+const grow = t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };
+function field(item, key, tag, extra) {
+  const f = el(tag || 'textarea', Object.assign({value: item[key] || '', disabled: !ready}, extra));
+  if (f.tagName === 'TEXTAREA') { f.rows = 1; f.oninput = () => grow(f); }
+  f.onchange = () => { save(item.id, {[key]: f.value}); render(); };
+  return f;
+}
+function del(item) {
+  const b = el('button', {className: 'x', textContent: '✕', disabled: !ready, title: 'Удалить'});
+  b.setAttribute('aria-label', 'Удалить');
+  b.onclick = () => { if (b.textContent === '✕') { b.textContent = 'Удалить?'; return; } save(item.id, {deleted: true}); render(); };
+  return b;
+}
+const adder = (label, o) => el('button', {className: 'add', textContent: label, disabled: !ready, onclick: () => create(o)});
+
+function side(v, items, s, title, label) {
+  return el('div', {className: s}, el('h3', {textContent: title}),
+    ...items.filter(p => p.kind === 'point' && p.parent === v.id && p.side === s).map(p => el('div', {className: 'row'}, field(p, 'text'), del(p))),
+    adder(label, {kind: 'point', parent: v.id, side: s, text: ''}));
+}
+function render() {
+  if (document.activeElement && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) { pending = true; return; }
+  pending = false;
+  const items = all(), of = k => items.filter(i => i.kind === k);
+  $('facts').replaceChildren(...of('fact').map(f => el('div', {className: 'row'}, field(f, 'text'), del(f))), adder('+ факт', {kind: 'fact', text: ''}));
+  $('variants').replaceChildren(...of('variant').map(v => {
+    const sel = el('select', {disabled: !ready}, ...['основной', 'рассматриваем', 'запасной', 'отпал'].map(s => el('option', {textContent: s})));
+    sel.value = v.status; sel.onchange = () => { save(v.id, {status: sel.value}); sel.blur(); render(); };
+    return el('div', {className: 'card' + (v.status === 'отпал' ? ' off' : '')},
+      el('div', {className: 'top'}, field(v, 'title', 'input', {className: 't', placeholder: 'Название'}), sel),
+      el('div', {className: 'row'}, field(v, 'desc', 'textarea', {placeholder: 'Суть'}), del(v)),
+      side(v, items, 'pro', 'Плюсы', '+ плюс'), side(v, items, 'con', 'Минусы и риски', '+ минус'), side(v, items, 'note', 'Комментарии родных', '+ комментарий (подпишитесь)'));
+  }));
+  $('dog').replaceChildren(...of('dog').map(v => el('div', {className: 'card'}, side(v, items, 'pro', 'Идеи', '+ идея'), side(v, items, 'note', 'Кого спросили, цены', '+ запись'))));
+  $('questions').replaceChildren(...of('q').map(q => el('div', {className: 'card'},
+    el('div', {className: 'row'}, field(q, 'text'), del(q)), field(q, 'answer', 'textarea', {placeholder: 'Ответ'}))));
+  $('steps').replaceChildren(...of('step').map(s => {
+    const c = el('input', {type: 'checkbox', checked: !!s.done, disabled: !ready});
+    c.onchange = () => { save(s.id, {done: c.checked}); c.blur(); render(); };
+    return el('div', {className: 'row step' + (s.done ? ' done' : '')}, c, field(s, 'text'), field(s, 'who', 'input', {className: 'who', placeholder: 'кто'}), del(s));
+  }), adder('+ дело', {kind: 'step', text: '', who: ''}));
+  const money = of('money'), num = v => parseFloat(String(v).replace(/\s/g, '').replace(',', '.')) || 0;
+  const fmt = n => Math.round(n).toLocaleString('ru');
+  $('money').replaceChildren(...[['now_', 'Сейчас', true], ['msk_', 'Если вернуться в Москву', false], ['dxb_', 'Если лететь в Дубай', true]].map(([p, title, aed]) => {
+    const rows = g => money.filter(m => m.group === p + g);
+    const sum = g => rows(g).reduce((a, m) => a + num(m.value), 0);
+    const show = n => aed ? fmt(n) + ' дирхамов (≈ ' + fmt(n * 22.5) + ' ₽)' : fmt(n) + ' ₽';
+    const gap = (...g) => g.some(x => rows(x).some(m => m.value === '')) ? ' (не все строки заполнены)' : '';
+    const block = (g, name) => [el('h3', {textContent: name}),
+      ...rows(g).map(m => el('div', {className: 'row'}, field(m, 'label', 'input', {className: 'grow'}), field(m, 'value', 'input', {className: 'num', inputMode: 'numeric', placeholder: '?'}), del(m))),
+      adder('+ строка', {kind: 'money', group: p + g, label: '', value: ''})];
+    const once = p === 'now_' ? [] : [...block('once', 'Разовые расходы'), el('div', {className: 'sum', textContent: 'Разовые всего: ' + show(sum('once')) + gap('once')})];
+    return el('div', {className: 'card'}, el('h2', {textContent: title, style: 'margin-top:0'}), el('p', {className: 'mut', textContent: aed ? 'В дирхамах' : 'В рублях'}),
+      ...block('in', 'Доходы в месяц'), ...block('out', 'Расходы в месяц'),
+      el('div', {className: 'sum', textContent: 'Остаток в месяц: ' + show(sum('in') - sum('out')) + gap('in', 'out')}), ...once);
+  }));
+  document.querySelectorAll('textarea:not([hidden])').forEach(grow);
+  $('addVariant').disabled = $('addQ').disabled = !ready;
+}
+document.addEventListener('focusout', () => setTimeout(() => { if (pending) render(); }, 200));
+$('addVariant').onclick = () => create({kind: 'variant', title: '', desc: '', status: 'рассматриваем'});
+$('addQ').onclick = () => create({kind: 'q', text: '', answer: ''});
+$('copy').onclick = () => {
+  const items = all(), out = [];
+  items.forEach(i => {
+    if (i.kind === 'variant' || i.kind === 'dog') { out.push('\n' + i.title + ' [' + i.status + ']\n' + i.desc); items.filter(p => p.parent === i.id).forEach(p => out.push(({pro: '+ ', con: '- ', note: '» '})[p.side] + p.text)); }
+    if (i.kind === 'q') out.push('\n? ' + i.text + '\n' + (i.answer || ''));
+    if (i.kind === 'step') out.push((i.done ? '[x] ' : '[ ] ') + i.text + ' ' + (i.who || ''));
+    if (i.kind === 'money') out.push(i.label + ': ' + (i.value || '?'));
+  });
+  const text = out.join('\n');
+  const fallback = () => { const b = $('copyBox'); b.hidden = false; b.value = text; grow(b); b.select(); };
+  navigator.clipboard ? navigator.clipboard.writeText(text).then(() => $('copy').textContent = 'Скопировано', fallback) : fallback();
+};
+
+
+let writing = 0, last = '';
+async function load() {
+  if (writing) return;
+  try {
+    const r = await fetch(base + '/items.json', {cache: 'no-store'});
+    if (!r.ok) throw 0;
+    const text = await r.text();
+    if (writing) return;
+    $('import').hidden = text !== 'null';
+    if (text === last && ready) return;
+    last = text; saved = JSON.parse(text) || {};
+    if (!ready) say('Правки сохраняются и видны всем, у кого есть ссылка.');
+    ready = true; render();
+  } catch (e) { say('Нет связи с базой. Пробую ещё раз…'); }
+}
+const dbOk = u => { try { const x = new URL(u); return x.protocol === 'https:' && /\.(firebaseio\.com|firebasedatabase\.app)$/.test(x.hostname) ? x.origin : null; } catch (e) { return null; } };
+function start() {
+  const p = new URLSearchParams(location.hash.slice(1)), db = dbOk(p.get('db')), key = p.get('k') || '';
+  if (!db || !/^[a-z0-9]{24,}$/.test(key)) { $('app').hidden = true; $('setup').hidden = false; say('Настройка'); return; }
+  $('app').hidden = false; $('setup').hidden = true;
+  base = db + '/boards/' + key;
+  load(); setInterval(() => { if (!document.hidden) load(); }, 5000);
+}
+$('make').onclick = () => {
+  const db = dbOk($('dburl').value.trim());
+  if (!db) { say('Это не похоже на адрес базы Firebase. Он начинается с https:// и заканчивается на firebaseio.com или firebasedatabase.app'); return; }
+  const key = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  location.hash = new URLSearchParams({db, k: key}).toString(); location.reload();
+};
+$('file').onchange = async () => {
+  try {
+    const data = JSON.parse(await $('file').files[0].text());
+    const r = await fetch(base + '/items.json', {method: 'PATCH', body: JSON.stringify(data)});
+    if (!r.ok) throw 0;
+    last = ''; ready = false; load();
+  } catch (e) { say('Не удалось загрузить файл. Проверьте правила базы и что выбран plan-data.json.'); }
+};
+$('backup').onclick = () => {
+  const a = el('a', {href: URL.createObjectURL(new Blob([JSON.stringify(saved, null, 1)], {type: 'application/json'})), download: 'plan-backup.json'});
+  a.click();
+};
+start();
+</script>
+</body>
+</html>
